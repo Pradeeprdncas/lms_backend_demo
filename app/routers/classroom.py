@@ -13,6 +13,8 @@ from app.schemas import ClassroomResponse
 from app.models.schedule import CourseSchedule
 
 from sqlalchemy import Date
+import re
+
 
 
 def sync_schedule(db, classroom):
@@ -26,9 +28,16 @@ def sync_schedule(db, classroom):
         db.commit()
         return
 
+
+    days = re.split(
+        r"[-,]",
+        classroom.class_days.lower()
+    )
+
     days = [
-        d.strip().lower()
-        for d in classroom.class_days.split(",")
+        d.strip()
+        for d in days
+        if d.strip()
     ]
 
     for day in days:
@@ -47,6 +56,16 @@ def sync_schedule(db, classroom):
 
     db.commit()
 
+
+DAY_TO_NUM = {
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+    "sat": 5,
+    "sun": 6
+}
 
 
 router = APIRouter(

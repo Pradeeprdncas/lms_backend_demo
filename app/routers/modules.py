@@ -10,7 +10,20 @@ from app.schemas import (
     ModuleCreate, ModuleResponse,
     ChapterCreate, ChapterResponse
 )
+from sqlalchemy.orm import joinedload
 
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    ForeignKey,
+    DateTime
+)
+
+from sqlalchemy.orm import relationship
+from datetime import datetime
+
+from app.database import Base
 router = APIRouter(prefix="/modules", tags=["Modules"])
 
 def get_db():
@@ -36,7 +49,7 @@ def create_module(
     
     new_module = Module(
         title=module.title,
-        order=module.order,
+        order_index=module.order_index,
         course_id=module.course_id,
         batch_name=module.batch_name
     )
@@ -58,7 +71,11 @@ def add_chapter(
     if not db_module:
         raise HTTPException(status_code=404, detail="Module not found")
         
-    new_chapter = Chapter(title=chapter.title, order=chapter.order, module_id=module_id)
+    new_chapter = Chapter(
+        title=chapter.title,
+        order_index=chapter.order_index,
+        module_id=module_id
+    )
     db.add(new_chapter)
     db.commit()
     db.refresh(new_chapter)
@@ -67,30 +84,99 @@ def add_chapter(
 
 # --- READ APIs (Instructor and Student) ---
 
-@router.get("/", response_model=List[ModuleResponse])
+
+@router.get("/")
 def get_modules(
-    course_id: int = Query(..., description="Course ID to fetch modules for"),
-    batch_name: Optional[str] = Query(None, description="Optional batch name to filter modules"),
+    course_id: int,
+    batch_name: str | None = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user)
 ):
-    """
-    Returns modules for a specific course (and optionally batch).
-    Includes nested chapters due to SQLAlchemy relationships and Pydantic schemas.
-    Does not compute or return the average score as requested.
-    """
-    
-    query = db.query(Module).filter(Module.course_id == course_id)
-    
+
+    query = (
+        db.query(Module)
+        .options(
+            joinedload(Module.chapters)
+            .joinedload(Chapter.resources)
+        )
+        .filter(
+            Module.course_id == course_id
+        )
+    )
+
     if batch_name:
-        # Some modules might be course-wide (batch_name is null) and some might be batch-specific.
-        # But if the user provides a batch_name, we can filter for modules specific to that batch,
-        # or modules that apply to the whole course.
-        # It depends on how the user creates them. Let's return modules matching the batch AND modules with no batch set.
-        from sqlalchemy import or_
-        query = query.filter(or_(Module.batch_name == batch_name, Module.batch_name == None))
-        
-    # Sort modules by order
-    modules = query.order_by(Module.order).all()
-    
+        query = query.filter(
+            Module.batch_name == batch_name
+        )
+
+    modules = (
+        query.order_by(
+            Module.order_index
+        )
+        .all()
+    )
+
     return modules
+
+@router.post("/chapters/{chapter_id}/resources")
+def upload_resource(
+    chapter_id: int,
+    file_name: str,
+    file_url: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+
+    check_instructor(current_user)
+
+    chapter = db.query(Chapter).filter(
+        Chapter.id == chapter_id
+    ).first()
+
+    if not chapter:
+        raise HTTPException(
+            status_code=404,
+            detail="Chapter not found"
+        )
+
+    resource = ChapterResource(
+        chapter_id=chapter_id,
+        file_name=file_name,
+        file_url=file_url
+    )
+
+    db.add(resource)
+
+    db.commit()
+
+    db.refresh(resource)
+
+    return resource
+
+
+@router.delete("/{module_id}")
+def delete_module(
+    module_id:int,
+    db:Session=Depends(get_db),
+    current_user:dict=Depends(get_current_user)
+):
+
+    check_instructor(current_user)
+
+    module = db.query(Module).filter(
+        Module.id == module_id
+    ).first()
+
+    if not module:
+        raise HTTPException(
+            status_code=404,
+            detail="Module not found"
+        )
+
+    db.delete(module)
+
+    db.commit()
+
+    return {
+        "message":"Module deleted"
+    }

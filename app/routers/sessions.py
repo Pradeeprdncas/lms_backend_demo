@@ -43,53 +43,6 @@ ATTENDANCE_THRESHOLD_SECONDS = ATTENDANCE_THRESHOLD_MINUTES * 60
 # BACKGROUND TASK
 # ---------------------------------------------------------------------------
 
-async def auto_mark_attendance(participant_id: int):
-
-    await asyncio.sleep(ATTENDANCE_THRESHOLD_SECONDS)
-
-    db: Session = SessionLocal()
-
-    try:
-
-        record = db.query(SessionParticipant).filter(
-            SessionParticipant.id == participant_id
-        ).first()
-
-        if not record:
-            return
-
-        if record.status == "present":
-            return
-
-        now = datetime.now(IST).replace(tzinfo=None)
-
-        if record.leave_time is None and record.join_time:
-
-            duration = (
-                now - record.join_time
-            ).total_seconds() / 60
-
-            record.duration_minutes = round(duration, 2)
-
-        db.commit()
-
-        total_duration = db.query(
-            func.sum(SessionParticipant.duration_minutes)
-        ).filter(
-            SessionParticipant.session_id == record.session_id,
-            SessionParticipant.user_id == record.user_id
-        ).scalar() or 0
-
-        record.status = (
-            "present"
-            if total_duration >= ATTENDANCE_THRESHOLD_MINUTES
-            else "absent"
-        )
-
-        db.commit()
-
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------
@@ -328,10 +281,7 @@ async def join_session(
 
     db.refresh(participant)
 
-    asyncio.create_task(
-        auto_mark_attendance(participant.id)
-    )
-
+   
     return {
         "status": "joined",
         "message": f"Attendance will be calculated after {ATTENDANCE_THRESHOLD_MINUTES} minutes"
@@ -366,18 +316,31 @@ def leave_session(
 
     record.leave_time = now
 
-    if not record.join_time:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid attendance record"
-        )
-
     duration = (
         now - record.join_time
     ).total_seconds() / 60
 
     record.duration_minutes = round(duration, 2)
+
+    db.commit()
+
+    total_duration = (
+        db.query(
+            func.sum(SessionParticipant.duration_minutes)
+        )
+        .filter(
+            SessionParticipant.session_id == session_id,
+            SessionParticipant.user_id == current_user["user_id"]
+        )
+        .scalar()
+        or 0
+    )
+
+    record.status = (
+        "present"
+        if total_duration >= ATTENDANCE_THRESHOLD_MINUTES
+        else "pending"
+    )
 
     db.commit()
 
@@ -477,19 +440,46 @@ def end_session(
         ).total_seconds() / 60
 
         record.duration_minutes = round(duration, 2)
+    students = (
+    db.query(SessionParticipant.user_id)
+    .filter(
+        SessionParticipant.session_id == session_id
+    )
+    .distinct()
+    .all()
+)
 
-        total_duration = db.query(
-            func.sum(SessionParticipant.duration_minutes)
-        ).filter(
-            SessionParticipant.session_id == session_id,
-            SessionParticipant.user_id == record.user_id
-        ).scalar() or 0
+    for student in students:
 
-        record.status = (
+        user_id = student[0]
+
+        total_duration = (
+            db.query(
+                func.sum(SessionParticipant.duration_minutes)
+            )
+            .filter(
+                SessionParticipant.session_id == session_id,
+                SessionParticipant.user_id == user_id
+            )
+            .scalar()
+            or 0
+        )
+
+        status = (
             "present"
             if total_duration >= ATTENDANCE_THRESHOLD_MINUTES
             else "absent"
         )
+
+        db.query(SessionParticipant).filter(
+            SessionParticipant.session_id == session_id,
+            SessionParticipant.user_id == user_id
+        ).update(
+            {
+                "status": status
+        }
+    )
+    db.commit()
 
     # FIND ENROLLED STUDENTS
     enrolled_students = db.query(Enrollment).filter(

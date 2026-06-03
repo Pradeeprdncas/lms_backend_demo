@@ -11,7 +11,24 @@ from datetime import datetime
 from app.models.schedule import CourseSchedule
 from app.models.instructor_enrollment import InstructorEnrollment
 from sqlalchemy.orm import joinedload
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
 
+from app.database import get_db
+from app.utils.security import get_current_user
+
+from app.models.user import User
+from app.models.course import Course
+from app.models.classroom import Classroom
+from app.models.enrollment import Enrollment
+from app.models.session import ClassSession
+
+from datetime import datetime
+
+router = APIRouter(
+    prefix="/student",
+    tags=["Student"]
+)
 
 from app.database import get_db
 from app.schemas import (
@@ -707,3 +724,107 @@ def course_full_overview(
             for s in upcoming_sessions
         ]
     }
+
+
+@router.get("/course/{classroom_id}")
+def student_course_details(
+    classroom_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+
+    enrollment = db.query(
+        Enrollment
+    ).filter(
+        Enrollment.classroom_id == classroom_id,
+        Enrollment.user_id == current_user["user_id"]
+    ).first()
+
+    if not enrollment:
+        raise HTTPException(
+            status_code=403,
+            detail="Not enrolled in this classroom"
+        )
+
+    classroom = db.query(Classroom).filter(
+        Classroom.id == classroom_id
+    ).first()
+
+    course = db.query(Course).filter(
+        Course.id == classroom.course_id
+    ).first()
+
+    return {
+        "course": {
+            "id": course.id,
+            "name": course.name,
+            "description": course.description,
+            "duration_months": course.duration_months
+        },
+
+        "batch": {
+            "id": classroom.id,
+            "batch_name": classroom.batch_name,
+            "instructor": classroom.instructor_name
+        },
+
+        "progress": enrollment.progress_percent,
+
+        "stats": {
+            "status": enrollment.status
+        }
+    }
+
+@router.get("/upcoming-classes")
+def upcoming_classes(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+
+    enrollments = db.query(
+        Enrollment
+    ).filter(
+        Enrollment.user_id == current_user["user_id"]
+    ).all()
+
+    classroom_ids = [
+        e.classroom_id
+        for e in enrollments
+    ]
+
+    sessions = db.query(
+        ClassSession
+    ).filter(
+        ClassSession.classroom_id.in_(classroom_ids),
+        ClassSession.start_time >= datetime.utcnow()
+    ).order_by(
+        ClassSession.start_time.asc()
+    ).all()
+
+    response = []
+
+    for session in sessions:
+
+        classroom = db.query(Classroom).filter(
+            Classroom.id == session.classroom_id
+        ).first()
+
+        course = db.query(Course).filter(
+            Course.id == classroom.course_id
+        ).first()
+
+        response.append({
+            "session_id": session.id,
+
+            "course_name": course.name,
+
+            "batch_name": classroom.batch_name,
+
+            "start_time": session.start_time,
+
+            "end_time": session.end_time,
+
+            "join_url": session.join_url
+        })
+
+    return response

@@ -40,17 +40,45 @@ class ModuleCreate(BaseModel):
     batch_name: Optional[str] = None
 
 class ModuleResponse(BaseModel):
+
     id: int
-    title: str
-    order: int
+
+    module_name: str
+
     status: str
-    course_id: int
-    batch_name: Optional[str]
-    
-    chapters: List[ChapterResponse] = []
+
+    order_index: int
+
+    chapters: list[ChapterResponse] = []
 
     class Config:
-        orm_mode = True
+        from_attributes = True
+
+
+    
+class ChapterResourceResponse(BaseModel):
+    id: int
+    file_name: str
+    file_url: str
+
+    class Config:
+        from_attributes = True
+
+
+
+
+class ChapterResponse(BaseModel):
+
+    id: int
+
+    title: str
+
+    order_index: int
+
+    resources: list[ChapterResourceResponse] = []
+
+    class Config:
+        from_attributes = True
 
 # Tests
 class OptionCreate(BaseModel):
