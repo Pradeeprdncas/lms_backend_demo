@@ -14,7 +14,7 @@ from app.models.session import ClassSession
 from app.models.test import Test, TestSubmission
 from app.utils.security import get_current_user
 
-from app.models.classroom import Classroom
+
 
 
 router = APIRouter(prefix="/student", tags=["Student APIs"])
@@ -47,100 +47,75 @@ def assignment_status(assignment: Assignment, submission: Optional[AssignmentSub
         return "overdue"
     return "pending"
 
+
 @router.get("/dashboard")
 def student_dashboard(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
 ):
-
+    require_student(current_user)
     user_id = current_user["user_id"]
+    enrollments = get_student_enrollments(db, user_id)
 
-    student = db.query(User).filter(
-        User.id == user_id
-    ).first()
+    course_ids = [en.course_id for en in enrollments]
+    total_courses = len(course_ids)
 
-    enrollments = db.query(
-        Enrollment
-    ).filter(
-        Enrollment.user_id == user_id
-    ).all()
-
-    total_courses = len(enrollments)
-
-    completed_courses = len([
-        e for e in enrollments
-        if e.status == "completed"
-    ])
-
-    ongoing_courses = len([
-        e for e in enrollments
-        if e.status == "ongoing"
-    ])
-
-    avg_progress = 0
-
-    if enrollments:
-        avg_progress = round(
-            sum(
-                e.progress_percent
-                for e in enrollments
-            ) / len(enrollments)
+    total_classes = 0
+    attended_classes = 0
+    if course_ids:
+        total_classes = (
+            db.query(ClassSession)
+            .filter(ClassSession.course_id.in_(course_ids))
+            .count()
+        )
+        attended_classes = (
+            db.query(SessionParticipant)
+            .join(ClassSession, ClassSession.id == SessionParticipant.session_id)
+            .filter(
+                SessionParticipant.user_id == user_id,
+                SessionParticipant.status == "present",
+                ClassSession.course_id.in_(course_ids),
+            )
+            .count()
         )
 
-    next_class = None
+    assignment_query = db.query(Assignment)
+    test_query = db.query(Test)
+    if course_ids:
+        assignment_filters = []
+        test_filters = []
+        for en in enrollments:
+            assignment_filters.append(
+                (Assignment.course_id == en.course_id)
+                & (Assignment.batch_name == en.batch_name)
+            )
+            test_filters.append(
+                (Test.course_id == en.course_id)
+                & (Test.batch_name == en.batch_name)
+            )
+        from sqlalchemy import or_
 
-    upcoming = (
-        db.query(ClassSession)
-        .join(
-            Classroom,
-            Classroom.id == ClassSession.classroom_id
-        )
-        .join(
-            Enrollment,
-            Enrollment.classroom_id == Classroom.id
-        )
-        .filter(
-            Enrollment.user_id == user_id,
-            ClassSession.start_time >= datetime.utcnow()
-        )
-        .order_by(
-            ClassSession.start_time.asc()
-        )
-        .first()
+        total_assignments = assignment_query.filter(or_(*assignment_filters)).count()
+        total_tests = test_query.filter(or_(*test_filters)).count()
+    else:
+        total_assignments = 0
+        total_tests = 0
+
+    attendance_percent = (
+        round((attended_classes / total_classes) * 100)
+        if total_classes else 0
     )
 
-    if upcoming:
-
-        classroom = db.query(Classroom).filter(
-            Classroom.id == upcoming.classroom_id
-        ).first()
-
-        course = db.query(Course).filter(
-            Course.id == classroom.course_id
-        ).first()
-
-        next_class = {
-            "course_name": course.name,
-            "batch_name": classroom.batch_name,
-            "start_time": upcoming.start_time
-        }
-
     return {
-        "student": {
-            "id": student.id,
-            "name": student.name,
-            "student_id": student.student_id
-        },
-
-        "stats": {
-            "total_courses": total_courses,
-            "average_progress": avg_progress,
-            "completed_courses": completed_courses,
-            "ongoing_courses": ongoing_courses
-        },
-
-        "next_class": next_class
+        "student_id": user_id,
+        "total_courses": total_courses,
+        "total_classes": total_classes,
+        "attended_classes": attended_classes,
+        "attendance_percent": attendance_percent,
+        "total_assignments": total_assignments,
+        "total_tests": total_tests,
     }
+
 
 @router.get("/materials")
 def student_materials(
@@ -324,209 +299,3 @@ def student_certificates(
         }
         for submission, test, course in passed_submissions
     ]
-
-
-
-@router.get("/courses")
-def my_courses(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-
-    enrollments = db.query(
-        Enrollment
-    ).filter(
-        Enrollment.user_id == current_user["user_id"]
-    ).all()
-
-    response = []
-
-    for enrollment in enrollments:
-
-        classroom = db.query(Classroom).filter(
-            Classroom.id == enrollment.classroom_id
-        ).first()
-
-        course = db.query(Course).filter(
-            Course.id == classroom.course_id
-        ).first()
-
-        next_session = (
-            db.query(ClassSession)
-            .filter(
-                ClassSession.classroom_id == classroom.id,
-                ClassSession.start_time >= datetime.utcnow()
-            )
-            .order_by(
-                ClassSession.start_time.asc()
-            )
-            .first()
-        )
-
-        response.append({
-            "course_id": course.id,
-            "course_name": course.name,
-
-            "classroom_id": classroom.id,
-            "batch_name": classroom.batch_name,
-
-            "progress": enrollment.progress_percent,
-            "status": enrollment.status,
-
-            "instructor": classroom.instructor_name,
-
-            "next_session":
-                next_session.start_time
-                if next_session
-                else None
-        })
-
-    return response
-
-
-
-
-
-@router.get("/course/{classroom_id}")
-def student_course_details(
-    classroom_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-
-    enrollment = db.query(
-        Enrollment
-    ).filter(
-        Enrollment.classroom_id == classroom_id,
-        Enrollment.user_id == current_user["user_id"]
-    ).first()
-
-    if not enrollment:
-        raise HTTPException(
-            status_code=403,
-            detail="Not enrolled in this classroom"
-        )
-
-    classroom = db.query(Classroom).filter(
-        Classroom.id == classroom_id
-    ).first()
-
-    course = db.query(Course).filter(
-        Course.id == classroom.course_id
-    ).first()
-
-    return {
-        "course": {
-            "id": course.id,
-            "name": course.name,
-            "description": course.description,
-            "duration_months": course.duration_months
-        },
-
-        "batch": {
-            "id": classroom.id,
-            "batch_name": classroom.batch_name,
-            "instructor": classroom.instructor_name
-        },
-
-        "progress": enrollment.progress_percent,
-
-        "stats": {
-            "status": enrollment.status
-        }
-    }
-
-
-@router.get("/upcoming-classes")
-def upcoming_classes(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-
-    enrollments = db.query(
-        Enrollment
-    ).filter(
-        Enrollment.user_id == current_user["user_id"]
-    ).all()
-
-    classroom_ids = [
-        e.classroom_id
-        for e in enrollments
-    ]
-
-    sessions = db.query(
-        ClassSession
-    ).filter(
-        ClassSession.classroom_id.in_(classroom_ids),
-        ClassSession.start_time >= datetime.utcnow()
-    ).order_by(
-        ClassSession.start_time.asc()
-    ).all()
-
-    response = []
-
-    for session in sessions:
-
-        classroom = db.query(Classroom).filter(
-            Classroom.id == session.classroom_id
-        ).first()
-
-        course = db.query(Course).filter(
-            Course.id == classroom.course_id
-        ).first()
-
-        response.append({
-            "session_id": session.id,
-
-            "course_name": course.name,
-
-            "batch_name": classroom.batch_name,
-
-            "start_time": session.start_time,
-
-            "end_time": session.end_time,
-
-            "join_url": session.join_url
-        })
-
-    return response
-
-    
-
-@router.get("/attendance")
-def my_attendance(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-
-    records = (
-        db.query(SessionParticipant)
-        .filter(
-            SessionParticipant.user_id ==
-            current_user["user_id"]
-        )
-        .all()
-    )
-
-    total = len(records)
-
-    present = len(
-        [r for r in records if r.status == "present"]
-    )
-
-    absent = len(
-        [r for r in records if r.status == "absent"]
-    )
-
-    percentage = (
-        round((present / total) * 100, 2)
-        if total > 0
-        else 0
-    )
-
-    return {
-        "total_sessions": total,
-        "present": present,
-        "absent": absent,
-        "attendance_percentage": percentage
-    }

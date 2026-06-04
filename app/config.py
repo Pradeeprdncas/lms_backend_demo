@@ -3,7 +3,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+DATABASE_URL = os.getenv("DATABASE_URL") or "sqlite:///./lms_local.db"
+if "@host:" in DATABASE_URL or "username:password" in DATABASE_URL:
+    DATABASE_URL = "sqlite:///./lms_local.db"
 JWT_SECRET = os.getenv("JWT_SECRET")
 
 # 100ms video conferencing configuration

@@ -1,7 +1,15 @@
-from sqlalchemy import Column,Integer,String,ForeignKey
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    ForeignKey,
+    DateTime
+)
 from sqlalchemy.orm import relationship
+from datetime import datetime
 
 from app.database import Base
+
 
 class ChapterResource(Base):
 
@@ -15,9 +23,25 @@ class ChapterResource(Base):
         nullable=False
     )
 
-    file_name = Column(String)
+    file_name = Column(
+        String,
+        nullable=False
+    )
 
-    file_url = Column(String)
+    file_path = Column(
+        String,
+        nullable=False
+    )
+
+    file_size = Column(
+        String,
+        nullable=True
+    )
+
+    uploaded_at = Column(
+        DateTime,
+        default=datetime.utcnow
+    )
 
     chapter = relationship(
         "Chapter",

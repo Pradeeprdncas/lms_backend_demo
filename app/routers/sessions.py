@@ -26,10 +26,6 @@ router = APIRouter(
     prefix="/sessions",
     tags=["Sessions"]
 )
-from app.services.jitsi_auth import (
-    generate_room_name
-)
-
 
 # ---------------------------------------------------------------------------
 # ATTENDANCE SETTINGS
@@ -43,6 +39,53 @@ ATTENDANCE_THRESHOLD_SECONDS = ATTENDANCE_THRESHOLD_MINUTES * 60
 # BACKGROUND TASK
 # ---------------------------------------------------------------------------
 
+async def auto_mark_attendance(participant_id: int):
+
+    await asyncio.sleep(ATTENDANCE_THRESHOLD_SECONDS)
+
+    db: Session = SessionLocal()
+
+    try:
+
+        record = db.query(SessionParticipant).filter(
+            SessionParticipant.id == participant_id
+        ).first()
+
+        if not record:
+            return
+
+        if record.status == "present":
+            return
+
+        now = datetime.now(IST).replace(tzinfo=None)
+
+        if record.leave_time is None and record.join_time:
+
+            duration = (
+                now - record.join_time
+            ).total_seconds() / 60
+
+            record.duration_minutes = round(duration, 2)
+
+        db.commit()
+
+        total_duration = db.query(
+            func.sum(SessionParticipant.duration_minutes)
+        ).filter(
+            SessionParticipant.session_id == record.session_id,
+            SessionParticipant.user_id == record.user_id
+        ).scalar() or 0
+
+        record.status = (
+            "present"
+            if total_duration >= ATTENDANCE_THRESHOLD_MINUTES
+            else "absent"
+        )
+
+        db.commit()
+
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------
@@ -103,9 +146,7 @@ async def start_session(
         )
 
     # CREATE ROOM
-    room_name = generate_room_name(
-        classroom.id
-    )
+    room_name = f"classroom_{classroom.id}"
 
     room = create_room(room_name)
 
@@ -197,7 +238,6 @@ def get_active_session(
         "join_enabled": True,
         "session_id": session.id,
         "classroom_id": classroom_id,
-        "is_joined": participant is not None,
         "room_id": session.livekit_room_name,
         "meet_link": meet_link,
         "is_joined": participant is not None,
@@ -281,7 +321,10 @@ async def join_session(
 
     db.refresh(participant)
 
-   
+    asyncio.create_task(
+        auto_mark_attendance(participant.id)
+    )
+
     return {
         "status": "joined",
         "message": f"Attendance will be calculated after {ATTENDANCE_THRESHOLD_MINUTES} minutes"
@@ -316,31 +359,18 @@ def leave_session(
 
     record.leave_time = now
 
+    if not record.join_time:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid attendance record"
+        )
+
     duration = (
         now - record.join_time
     ).total_seconds() / 60
 
     record.duration_minutes = round(duration, 2)
-
-    db.commit()
-
-    total_duration = (
-        db.query(
-            func.sum(SessionParticipant.duration_minutes)
-        )
-        .filter(
-            SessionParticipant.session_id == session_id,
-            SessionParticipant.user_id == current_user["user_id"]
-        )
-        .scalar()
-        or 0
-    )
-
-    record.status = (
-        "present"
-        if total_duration >= ATTENDANCE_THRESHOLD_MINUTES
-        else "pending"
-    )
 
     db.commit()
 
@@ -440,46 +470,19 @@ def end_session(
         ).total_seconds() / 60
 
         record.duration_minutes = round(duration, 2)
-    students = (
-    db.query(SessionParticipant.user_id)
-    .filter(
-        SessionParticipant.session_id == session_id
-    )
-    .distinct()
-    .all()
-)
 
-    for student in students:
+        total_duration = db.query(
+            func.sum(SessionParticipant.duration_minutes)
+        ).filter(
+            SessionParticipant.session_id == session_id,
+            SessionParticipant.user_id == record.user_id
+        ).scalar() or 0
 
-        user_id = student[0]
-
-        total_duration = (
-            db.query(
-                func.sum(SessionParticipant.duration_minutes)
-            )
-            .filter(
-                SessionParticipant.session_id == session_id,
-                SessionParticipant.user_id == user_id
-            )
-            .scalar()
-            or 0
-        )
-
-        status = (
+        record.status = (
             "present"
             if total_duration >= ATTENDANCE_THRESHOLD_MINUTES
             else "absent"
         )
-
-        db.query(SessionParticipant).filter(
-            SessionParticipant.session_id == session_id,
-            SessionParticipant.user_id == user_id
-        ).update(
-            {
-                "status": status
-        }
-    )
-    db.commit()
 
     # FIND ENROLLED STUDENTS
     enrolled_students = db.query(Enrollment).filter(
@@ -591,88 +594,3 @@ def session_history(
         })
 
     return result
-
-
-
-@router.post("/{session_id}/access")
-def get_session_access(
-    session_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    
-    session = (
-        db.query(ClassSession)
-        .filter(
-            ClassSession.id == session_id,
-            ClassSession.status == "live"
-        )
-        .first()
-    )
-
-    if not session:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found"
-        )
-    if current_user["role"] == "student":
-
-        enrollment = (
-            db.query(Enrollment)
-            .filter(
-                Enrollment.user_id
-                == current_user["user_id"],
-
-                Enrollment.classroom_id
-                == session.classroom_id
-            )
-            .first()
-        )
-
-        if not enrollment:
-
-            raise HTTPException(
-                status_code=403,
-                detail="Student not enrolled"
-            )
-    if current_user["role"] == "instructor":
-
-        assignment = (
-            db.query(InstructorEnrollment)
-            .filter(
-                InstructorEnrollment.user_id
-                == current_user["user_id"],
-
-                InstructorEnrollment.classroom_id
-                == session.classroom_id
-            )
-            .first()
-        )
-
-        if not assignment:
-
-            raise HTTPException(
-                status_code=403,
-                detail="Instructor not assigned"
-            )
-    user = (
-        db.query(User)
-        .filter(
-            User.id == current_user["user_id"]
-        )
-        .first()
-    )
-
-    return {
-
-        "session_id": session.id,
-
-        "room_name": session.livekit_room_name,
-
-        "display_name": user.name,
-
-        "role": current_user["role"],
-
-        "domain": "meet.jit.si"
-    }

@@ -1,6 +1,7 @@
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime
+from pydantic import Field
 
 # ── Notification Schemas ──────────────────────────────────────────────────────
 
@@ -40,45 +41,17 @@ class ModuleCreate(BaseModel):
     batch_name: Optional[str] = None
 
 class ModuleResponse(BaseModel):
-
     id: int
-
-    module_name: str
-
-    status: str
-
-    order_index: int
-
-    chapters: list[ChapterResponse] = []
-
-    class Config:
-        from_attributes = True
-
-
-    
-class ChapterResourceResponse(BaseModel):
-    id: int
-    file_name: str
-    file_url: str
-
-    class Config:
-        from_attributes = True
-
-
-
-
-class ChapterResponse(BaseModel):
-
-    id: int
-
     title: str
+    order: int
+    status: str
+    course_id: int
+    batch_name: Optional[str]
+    
 
-    order_index: int
-
-    resources: list[ChapterResourceResponse] = []
-
+    chapters: List[ChapterResponse] = Field(default_factory=list)
     class Config:
-        from_attributes = True
+        orm_mode = True
 
 # Tests
 class OptionCreate(BaseModel):
@@ -132,7 +105,7 @@ class TestResponse(BaseModel):
     end_time: Optional[datetime]
     created_at: datetime
     
-    questions: List[QuestionResponse] = []
+    questions: List[QuestionResponse] = Field(default_factory=list)
 
     class Config:
         orm_mode = True
@@ -252,13 +225,13 @@ class AssignmentResponse(BaseModel):
     id: int
     course_id: int
     batch_name: str
-    module_name: str
+    module_name: Optional[str] = None
     title: str
     description: Optional[str]
     expected_outcome: Optional[str]
     due_date: Optional[datetime]
     created_at: datetime
-    resources: List[AssignmentResourceResponse] = []
+    resources: List[AssignmentResourceResponse] = Field(default_factory=list)
 
     class Config:
         orm_mode = True
@@ -368,7 +341,7 @@ class ChatPostResponse(BaseModel):
     reply_count: int
     is_liked_by_me: bool       # whether the requesting user has liked this post
     is_bookmarked_by_me: bool  # whether the requesting user bookmarked this
-    replies: List[ChatReplyResponse] = []
+    replies: List[ChatReplyResponse]= Field(default_factory=list)
 
     class Config:
         orm_mode = True
@@ -531,26 +504,6 @@ class ClassroomCreate(BaseModel):
 
 
 
-
-
-
-
-class ClassroomCreate(BaseModel):
-    course_id: int
-    batch_name: str
-    room_name: str
-
-    schedule_type: Optional[str] = None
-
-    class_days: List[str]
-
-    start_time: str
-    end_time: str
-
-    start_month: Optional[str] = None
-
-    instructor_id: Optional[int] = None
-
 # ----------  courses --------
 
 
@@ -675,8 +628,3 @@ class RegistrationResponse(BaseModel):
 
     class Config:
         from_attributes = True
-
-
-
-
-#

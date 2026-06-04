@@ -31,7 +31,9 @@ from app.routers import (
     student, # From New
     student_attendance,
     enroll,
+    enrollments,
     instructor_enroll,
+    student_progress,
     schedule,
     modules,
     tests,
@@ -94,7 +96,9 @@ app.include_router(courses.router)
 app.include_router(student.router)              # From New
 app.include_router(student_attendance.router)
 app.include_router(enroll.router)
+app.include_router(enrollments.router)
 app.include_router(instructor_enroll.router)
+app.include_router(student_progress.router)
 app.include_router(schedule.router)
 app.include_router(modules.router)
 app.include_router(tests.router)

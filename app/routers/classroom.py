@@ -1,77 +1,35 @@
 from fastapi import APIRouter, Depends, HTTPException, Body
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.classroom import Classroom
 from app.models.course import Course
+from app.models.enrollment import Enrollment
+from app.models.instructor_enrollment import InstructorEnrollment
+from app.models.session import ClassSession
+from app.models.user import User
 
 # IMPORTANT
 from app.utils.security import get_current_user
 
 from app.schemas import ClassroomResponse
 
-from app.models.schedule import CourseSchedule
-
-from sqlalchemy import Date
-import re
-
-
-
-def sync_schedule(db, classroom):
-
-    db.query(CourseSchedule).filter(
-        CourseSchedule.course_id == classroom.course_id,
-        CourseSchedule.batch_name == classroom.batch_name
-    ).delete()
-
-    if not classroom.class_days:
-        db.commit()
-        return
-
-
-    days = re.split(
-        r"[-,]",
-        classroom.class_days.lower()
-    )
-
-    days = [
-        d.strip()
-        for d in days
-        if d.strip()
-    ]
-
-    for day in days:
-
-        db.add(
-        CourseSchedule(
-            course_id=classroom.course_id,
-            batch_name=classroom.batch_name,
-            day_of_week=day,
-            session_type="class",
-            start_time=classroom.start_time,
-            end_time=classroom.end_time,
-            instructor_name=classroom.instructor_name
-        )
-    )
-
-    db.commit()
-
-
-DAY_TO_NUM = {
-    "mon": 0,
-    "tue": 1,
-    "wed": 2,
-    "thu": 3,
-    "fri": 4,
-    "sat": 5,
-    "sun": 6
-}
 
 
 router = APIRouter(
     prefix="/classrooms",
     tags=["Classrooms"]
 )
+
+
+class ClassroomUpdate(BaseModel):
+    course_id: int | None = None
+    batch_name: str | None = None
+    room_name: str | None = None
+    instructor_id: int | None = None
+    schedule_type: str | None = None
+    start_month: str | None = None
 
 
 def generate_batch_code(course_name: str, batch_name: str):
@@ -91,15 +49,8 @@ def create_classroom(
     course_id: int = Body(...),
     batch_name: str = Body(...),
     room_name: str = Body(...),
-
     schedule_type: str = Body(None),
     start_month: str = Body(None),
-
-    class_days: str = Body(None),
-    start_time: str = Body(None),
-    end_time: str = Body(None),
-
-
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user)
 ):
@@ -140,30 +91,19 @@ def create_classroom(
         course_id=course_id,
         batch_name=batch_name,
         room_name=room_name,
-
         instructor_id=None,
         instructor_name=None,
-
         batch_code=batch_code,
-
         schedule_type=schedule_type,
-        start_month=start_month,
-
-        class_days=class_days,
-        start_time=start_time,
-        end_time=end_time
+        start_month=start_month
     )
+
     db.add(classroom)
 
     db.commit()
 
     db.refresh(classroom)
-    sync_schedule(
-        db,
-        classroom
-    )
 
-    db.commit()
     return classroom
 
 
@@ -186,210 +126,191 @@ def list_classrooms(
     return classrooms
 
 
-@router.get("/")
-def get_classrooms(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    return db.query(Classroom).all()
-
-
-@router.get("/{classroom_id}")
+@router.get("/{classroom_id}", response_model=ClassroomResponse)
 def get_classroom(
     classroom_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
 ):
-    classroom = (
-        db.query(Classroom)
-        .filter(Classroom.id == classroom_id)
-        .first()
-    )
-
+    classroom = db.query(Classroom).filter(Classroom.id == classroom_id).first()
     if not classroom:
-        raise HTTPException(
-            status_code=404,
-            detail="Classroom not found"
-        )
+        raise HTTPException(status_code=404, detail="Classroom not found")
 
     return classroom
 
 
-@router.get("/course/{course_id}")
-def get_course_classrooms(
-    course_id: int,
+@router.put("/{classroom_id}", response_model=ClassroomResponse)
+def update_classroom(
+    classroom_id: int,
+    payload: ClassroomUpdate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
 ):
-    return (
-        db.query(Classroom)
-        .filter(Classroom.course_id == course_id)
-        .all()
-    )
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can update classrooms")
 
+    classroom = db.query(Classroom).filter(Classroom.id == classroom_id).first()
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+
+    update_data = payload.model_dump(exclude_unset=True)
+
+    if "course_id" in update_data and update_data["course_id"] is not None:
+        course = db.query(Course).filter(Course.id == update_data["course_id"]).first()
+        if not course:
+            raise HTTPException(status_code=404, detail="Course not found")
+
+    if "instructor_id" in update_data:
+        instructor_id = update_data["instructor_id"]
+        if instructor_id is None:
+            classroom.instructor_id = None
+            classroom.instructor_name = None
+            db.query(InstructorEnrollment).filter(
+                InstructorEnrollment.classroom_id == classroom.id
+            ).delete(synchronize_session=False)
+        else:
+            instructor = db.query(User).filter(
+                User.id == instructor_id,
+                User.role == "instructor"
+            ).first()
+            if not instructor:
+                raise HTTPException(status_code=404, detail="Instructor not found")
+
+            classroom.instructor_id = instructor.id
+            classroom.instructor_name = instructor.name
+
+            assignment = db.query(InstructorEnrollment).filter(
+                InstructorEnrollment.user_id == instructor.id,
+                InstructorEnrollment.classroom_id == classroom.id
+            ).first()
+            if not assignment:
+                db.add(InstructorEnrollment(
+                    user_id=instructor.id,
+                    classroom_id=classroom.id
+                ))
+
+    for field in ("course_id", "batch_name", "room_name", "schedule_type", "start_month"):
+        if field in update_data:
+            setattr(classroom, field, update_data[field])
+
+    if "course_id" in update_data or "batch_name" in update_data:
+        course = db.query(Course).filter(Course.id == classroom.course_id).first()
+        if course:
+            classroom.batch_code = generate_batch_code(course.name, classroom.batch_name)
+
+    db.commit()
+    db.refresh(classroom)
+
+    return classroom
 
 
 @router.delete("/{classroom_id}")
 def delete_classroom(
     classroom_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
 ):
-
     if current_user["role"] != "admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Only admins can delete classrooms"
-        )
+        raise HTTPException(status_code=403, detail="Only admins can delete classrooms")
 
-    classroom = db.query(Classroom).filter(
-        Classroom.id == classroom_id
-    ).first()
-
+    classroom = db.query(Classroom).filter(Classroom.id == classroom_id).first()
     if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+
+    session_count = db.query(ClassSession).filter(
+        ClassSession.classroom_id == classroom_id
+    ).count()
+    if session_count:
         raise HTTPException(
-            status_code=404,
-            detail="Classroom not found"
+            status_code=400,
+            detail="Cannot delete a classroom with class sessions"
         )
 
-    db.query(CourseSchedule).filter(
-        CourseSchedule.course_id == classroom.course_id,
-        CourseSchedule.batch_name == classroom.batch_name
-    ).delete()
-
+    db.query(Enrollment).filter(
+        Enrollment.classroom_id == classroom_id
+    ).delete(synchronize_session=False)
+    db.query(InstructorEnrollment).filter(
+        InstructorEnrollment.classroom_id == classroom_id
+    ).delete(synchronize_session=False)
     db.delete(classroom)
-
     db.commit()
 
-    return {
-        "message": "Classroom deleted successfully"
-    }
+    return {"message": "Classroom deleted successfully", "classroom_id": classroom_id}
 
 
-
-@router.put("/{classroom_id}")
-def update_classroom(
-    classroom_id: int,
-    payload: dict = Body(...),
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-
-    if current_user["role"] != "admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Only admins can update classrooms"
-        )
-
-    classroom = db.query(Classroom).filter(
-        Classroom.id == classroom_id
-    ).first()
-
-    if not classroom:
-        raise HTTPException(
-            status_code=404,
-            detail="Classroom not found"
-        )
-
-    allowed_fields = [
-        "batch_name",
-        "room_name",
-        "schedule_type",
-        "start_month",
-        "class_days",
-        "start_time",
-        "end_time",
-        "instructor_id",
-        "instructor_name"
-    ]
-
-    for field in allowed_fields:
-
-        if field in payload:
-
-            setattr(
-                classroom,
-                field,
-                payload[field]
-            )
-
-    db.commit()
-
-    db.refresh(classroom)
-
-    sync_schedule(
-        db,
-        classroom
-    )
-
-    db.commit()
-
-    return {
-        "message": "Classroom updated",
-        "classroom": classroom
-    }
-
-
-@router.get("/{classroom_id}/schedule")
-def get_classroom_schedule(
+@router.get("/{classroom_id}/students")
+def list_classroom_students(
     classroom_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
 ):
-
-    classroom = db.query(Classroom).filter(
-        Classroom.id == classroom_id
-    ).first()
-
+    classroom = db.query(Classroom).filter(Classroom.id == classroom_id).first()
     if not classroom:
-        raise HTTPException(
-            status_code=404,
-            detail="Classroom not found"
-        )
+        raise HTTPException(status_code=404, detail="Classroom not found")
 
-    schedules = db.query(
-        CourseSchedule
+    rows = db.query(Enrollment, User).join(
+        User,
+        User.id == Enrollment.user_id
     ).filter(
-        CourseSchedule.course_id == classroom.course_id,
-        CourseSchedule.batch_name == classroom.batch_name
-    ).all()
-
-    return {
-        "classroom_id": classroom.id,
-        "batch_name": classroom.batch_name,
-        "schedule_type": classroom.schedule_type,
-        "start_time": classroom.start_time,
-        "end_time": classroom.end_time,
-        "days": [
-            s.day_of_week
-            for s in schedules
-        ]
-    }
-
-@router.get("/course/{course_id}/full")
-def get_course_batches(
-    course_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-
-    classrooms = db.query(
-        Classroom
-    ).filter(
-        Classroom.course_id == course_id
+        Enrollment.classroom_id == classroom_id,
+        User.role == "student"
     ).all()
 
     return [
         {
-            "id": c.id,
-            "batch_name": c.batch_name,
-            "batch_code": c.batch_code,
-            "room_name": c.room_name,
-            "schedule_type": c.schedule_type,
-            "class_days": c.class_days,
-            "start_time": c.start_time,
-            "end_time": c.end_time,
-            "instructor_name": c.instructor_name
+            "enrollment_id": enrollment.id,
+            "user_id": student.id,
+            "student_id": student.student_id,
+            "name": student.name,
+            "email": student.email,
+            "progress_percent": enrollment.progress_percent,
+            "status": enrollment.status,
         }
-        for c in classrooms
+        for enrollment, student in rows
     ]
+
+
+@router.get("/{classroom_id}/instructors")
+def list_classroom_instructors(
+    classroom_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    classroom = db.query(Classroom).filter(Classroom.id == classroom_id).first()
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+
+    rows = db.query(InstructorEnrollment, User).join(
+        User,
+        User.id == InstructorEnrollment.user_id
+    ).filter(
+        InstructorEnrollment.classroom_id == classroom_id,
+        User.role == "instructor"
+    ).all()
+
+    instructors = [
+        {
+            "assignment_id": assignment.id,
+            "user_id": instructor.id,
+            "instructor_id": instructor.student_id,
+            "name": instructor.name,
+            "email": instructor.email,
+        }
+        for assignment, instructor in rows
+    ]
+
+    if classroom.instructor_id and all(
+        item["user_id"] != classroom.instructor_id
+        for item in instructors
+    ):
+        instructor = db.query(User).filter(User.id == classroom.instructor_id).first()
+        if instructor:
+            instructors.append({
+                "assignment_id": None,
+                "user_id": instructor.id,
+                "instructor_id": instructor.student_id,
+                "name": instructor.name,
+                "email": instructor.email,
+            })
+
+    return instructors
