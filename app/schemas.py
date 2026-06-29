@@ -82,7 +82,7 @@ class TestCreate(BaseModel):
     title: str
     course_id: int
     batch_name: str
-    module_name: str
+    module_id: int
     description: Optional[str] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
